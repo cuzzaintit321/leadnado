@@ -196,4 +196,7 @@ def ai_draft(prompt:DraftPrompt,owner:str=Depends(auth)):
  draft='\\n'.join(part.get('text','') for item in result.get('output',[]) for part in item.get('content',[]) if part.get('type')=='output_text')
  if not draft: raise HTTPException(502,'No draft returned')
  return {'draft':draft,'requires_review':True}
+@app.get('/api/plans')
+def plans():
+ return {'billing_enabled':False,'plans':[{'name':'Free','monthly_usd':0},{'name':'Pro','monthly_usd':29},{'name':'Business','monthly_usd':79},{'name':'Agency','monthly_usd':199}],'preview':True}
 app.mount('/static',StaticFiles(directory='static'),name='static')
