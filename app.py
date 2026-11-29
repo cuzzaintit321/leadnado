@@ -22,6 +22,7 @@ async def lifespan(app):
   c.execute('CREATE UNIQUE INDEX IF NOT EXISTS sites_owner_domain ON sites(owner,domain)')
   c.execute("CREATE TABLE IF NOT EXISTS contacts (id text PRIMARY KEY, owner text NOT NULL, email text NOT NULL, name text NOT NULL, permission_note text NOT NULL, created timestamptz DEFAULT now(), UNIQUE(owner,email))")
   c.execute("CREATE TABLE IF NOT EXISTS campaign_drafts (id text PRIMARY KEY, owner text NOT NULL, subject text NOT NULL, body text NOT NULL, created timestamptz DEFAULT now())")
+  c.execute("CREATE TABLE IF NOT EXISTS auth_limits (bucket text PRIMARY KEY, hits integer NOT NULL, expires timestamptz NOT NULL)")
   c.execute('CREATE INDEX IF NOT EXISTS events_site_time ON events(site,created)')
   c.execute('CREATE TABLE IF NOT EXISTS collection_limits (site text REFERENCES sites(id) ON DELETE CASCADE, minute timestamptz, hits integer NOT NULL, PRIMARY KEY(site,minute))')
  async def cleanup():
@@ -40,6 +41,7 @@ async def lifespan(app):
 def purge():
  with db() as c:
   c.execute("DELETE FROM events WHERE created < now() - interval '30 days'")
+  c.execute("DELETE FROM auth_limits WHERE expires < now()")
   c.execute("DELETE FROM collection_limits WHERE minute < now() - interval '1 hour'")
 app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 @app.middleware('http')
@@ -56,12 +58,19 @@ def health():
  with db() as c: c.execute('SELECT 1')
  return {'ok':True}
 security=HTTPBasic()
-def auth(a:HTTPBasicCredentials=Depends(security)):
+def auth(request:Request,a:HTTPBasicCredentials=Depends(security)):
  if a.username==USER and hmac.compare_digest(a.password.encode(),PASSWORD.encode()): return 'admin'
  if len(a.password)>256 or len(a.username)>128: raise HTTPException(401)
+ bucket=hashlib.sha256((request.client.host if request.client else 'unknown').encode()).hexdigest()
+ with db() as c:
+  if c.execute('SELECT 1 FROM auth_limits WHERE bucket=%s AND hits>20 AND expires>now()',(bucket,)).fetchone(): raise HTTPException(429,'Too many failed attempts')
  with db() as c:
   row=c.execute('SELECT salt,password_hash FROM customers WHERE username=%s',(a.username,)).fetchone()
  if row and hmac.compare_digest(hashlib.scrypt(a.password.encode(),salt=bytes.fromhex(row['salt']),n=16384,r=8,p=1).hex(),row['password_hash']): return 'customer:'+a.username
+ bucket=hashlib.sha256((request.client.host if request.client else 'unknown').encode()).hexdigest()
+ with db() as c:
+  attempt=c.execute("INSERT INTO auth_limits VALUES (%s,1,now()+interval '5 minutes') ON CONFLICT(bucket) DO UPDATE SET hits=CASE WHEN auth_limits.expires<now() THEN 1 ELSE auth_limits.hits+1 END, expires=CASE WHEN auth_limits.expires<now() THEN excluded.expires ELSE auth_limits.expires END RETURNING hits",(bucket,)).fetchone()
+ if attempt['hits']>20: raise HTTPException(429,'Too many failed attempts')
  raise HTTPException(401,headers={'WWW-Authenticate':'Basic'})
 class Customer(BaseModel):
  username:str=Field(min_length=3,max_length=128,pattern=r'^[a-zA-Z0-9_.@-]+$'
