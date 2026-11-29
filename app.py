@@ -89,6 +89,12 @@ def provision(customer:Customer,owner:str=Depends(auth)):
   row=c.execute('INSERT INTO customers VALUES (%s,%s,%s) ON CONFLICT DO NOTHING RETURNING username',(customer.username,salt,digest)).fetchone()
  if not row: raise HTTPException(409)
  return row
+def site_limit(c,owner):
+ if owner=='admin': return 1000
+ rows=c.execute("SELECT plan FROM subscriptions WHERE owner=%s AND status IN ('active','trialing')",(owner,)).fetchall()
+ limits={'pro':10,'business':50,'agency':200}
+ if os.getenv('ENABLE_TEST_ENTITLEMENTS')!='1': return 2
+ return max([2]+[limits.get(row['plan'],2) for row in rows])
 def require_site(c,site,owner):
  if not c.execute('SELECT id FROM sites WHERE id=%s AND owner=%s',(site,owner)).fetchone(): raise HTTPException(404)
 @app.get('/welcome',response_class=HTMLResponse)
@@ -102,6 +108,9 @@ def add(s:Site,owner:str=Depends(auth)):
  domain=s.domain.strip().lower()
  if not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?',domain) or '..' in domain: raise HTTPException(400,'Enter a hostname only')
  with db() as c:
+  c.execute('SELECT pg_advisory_xact_lock(hashtext(%s))',(owner,))
+  existing=c.execute('SELECT id FROM sites WHERE owner=%s AND domain=%s',(owner,domain)).fetchone()
+  if not existing and c.execute('SELECT count(*) AS n FROM sites WHERE owner=%s',(owner,)).fetchone()['n']>=site_limit(c,owner): raise HTTPException(409,'Website plan limit reached')
   return c.execute('INSERT INTO sites(id,domain,owner) VALUES (%s,%s,%s) ON CONFLICT(owner,domain) DO UPDATE SET domain=excluded.domain RETURNING id,domain',(secrets.token_urlsafe(24),domain,owner)).fetchone()
 @app.get('/api/sites',dependencies=[Depends(auth)])
 def sites(owner:str=Depends(auth)):
@@ -262,5 +271,5 @@ def billing_status(owner:str=Depends(auth)):
  with db() as c:
   rows=c.execute('SELECT session_id,payment_status,received FROM billing_checkouts WHERE owner=%s ORDER BY received DESC LIMIT 10',(owner,)).fetchall()
   subscriptions=c.execute('SELECT id,status,plan FROM subscriptions WHERE owner=%s ORDER BY event_time DESC',(owner,)).fetchall()
- return {'test_mode':True,'checkouts':rows,'subscriptions':subscriptions,'paid_entitlements_enabled':False}
+ return {'test_mode':True,'checkouts':rows,'subscriptions':subscriptions,'paid_entitlements_enabled':os.getenv('ENABLE_TEST_ENTITLEMENTS')=='1'}
 app.mount('/static',StaticFiles(directory='static'),name='static')
