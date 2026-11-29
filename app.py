@@ -199,4 +199,22 @@ def ai_draft(prompt:DraftPrompt,owner:str=Depends(auth)):
 @app.get('/api/plans')
 def plans():
  return {'billing_enabled':False,'plans':[{'name':'Free','monthly_usd':0},{'name':'Pro','monthly_usd':29},{'name':'Business','monthly_usd':79},{'name':'Agency','monthly_usd':199}],'preview':True}
+class CheckoutRequest(BaseModel):
+ plan:str
+@app.post('/api/billing/checkout')
+def checkout(data:CheckoutRequest,owner:str=Depends(auth)):
+ import urllib.request
+ from urllib.parse import urlencode
+ if owner=='admin': raise HTTPException(403,'Customer account required')
+ key=os.getenv('STRIPE_SECRET_KEY','')
+ base=os.getenv('PUBLIC_BASE_URL','').rstrip('/')
+ prices={p:os.getenv('STRIPE_PRICE_'+p.upper(),'') for p in ('pro','business','agency')}
+ price=prices.get(data.plan)
+ if not key.startswith('sk_test_') or not base.startswith('https://') or not price: raise HTTPException(503,'Test billing not configured')
+ fields={'mode':'subscription','line_items[0][price]':price,'line_items[0][quantity]':'1','client_reference_id':owner,'success_url':base+'/welcome?checkout=complete','cancel_url':base+'/welcome?checkout=cancelled'}
+ req=urllib.request.Request('https://api.stripe.com/v1/checkout/sessions',data=urlencode(fields).encode(),headers={'Authorization':'Bearer '+key},method='POST')
+ try:
+  with urllib.request.urlopen(req,timeout=15) as response: result=json.load(response)
+ except Exception: raise HTTPException(502,'Billing provider unavailable')
+ return {'url':result['url'],'test_mode':True}
 app.mount('/static',StaticFiles(directory='static'),name='static')
