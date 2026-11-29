@@ -36,6 +36,12 @@ docker compose up -d --build
 
 Open http://localhost:8185 and sign in as admin using ADMIN_PASSWORD. For remote deployments use an SSH tunnel or a properly configured HTTPS reverse proxy.
 
+## Private beta accounts
+
+Administrators can provision customer accounts through POST /api/admin/customers with a JSON username and password (minimum 16 characters). Customers sign in using HTTP Basic over HTTPS or a trusted SSH tunnel. Website listing, creation, statistics and deletion are scoped to the authenticated owner. Existing sites remain assigned to the administrator.
+
+This is an initial account-isolation implementation, not a complete authentication system. Public registration, password recovery, authentication throttling and independent isolation tests are required before public launch.
+
 ## Roadmap
 
 - [ ] Runtime integration tests and CI
@@ -55,4 +61,4 @@ Call the tracking function only after appropriate consent. The prototype honors 
 
 ## Status
 
-Initial implementation committed; runtime and deployment verification pending.
+Initial account provisioning and tenant-scoped queries committed. Runtime, security and deployment verification pending.
