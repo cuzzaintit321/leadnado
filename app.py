@@ -16,6 +16,10 @@ async def lifespan(app):
  with db() as c:
   c.execute('CREATE TABLE IF NOT EXISTS sites (id text PRIMARY KEY, domain text UNIQUE NOT NULL)')
   c.execute('CREATE TABLE IF NOT EXISTS events (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, site text REFERENCES sites(id) ON DELETE CASCADE, visitor text NOT NULL, path text NOT NULL, created timestamptz DEFAULT now())')
+  c.execute("CREATE TABLE IF NOT EXISTS customers (username text PRIMARY KEY, salt text NOT NULL, password_hash text NOT NULL)")
+  c.execute("ALTER TABLE sites ADD COLUMN IF NOT EXISTS owner text NOT NULL DEFAULT 'admin'")
+  c.execute('ALTER TABLE sites DROP CONSTRAINT IF EXISTS sites_domain_key')
+  c.execute('CREATE UNIQUE INDEX IF NOT EXISTS sites_owner_domain ON sites(owner,domain)')
   c.execute('CREATE INDEX IF NOT EXISTS events_site_time ON events(site,created)')
   c.execute('CREATE TABLE IF NOT EXISTS collection_limits (site text REFERENCES sites(id) ON DELETE CASCADE, minute timestamptz, hits integer NOT NULL, PRIMARY KEY(site,minute))')
  async def cleanup():
@@ -51,7 +55,79 @@ def health():
  return {'ok':True}
 security=HTTPBasic()
 def auth(a:HTTPBasicCredentials=Depends(security)):
- if not (hmac.compare_digest(a.username.encode(),USER.encode()) and hmac.compare_digest(a.password.encode(),PASSWORD.encode())): raise HTTPException(401,headers={'WWW-Authenticate':'Basic'})
+ if a.username==USER and hmac.compare_digest(a.password.encode(),PASSWORD.encode()): return 'admin'
+ if len(a.password)>256 or len(a.username)>128: raise HTTPException(401)
+ with db() as c:
+  row=c.execute('SELECT salt,password_hash FROM customers WHERE username=%s',(a.username,)).fetchone()
+ if row and hmac.compare_digest(hashlib.scrypt(a.password.encode(),salt=bytes.fromhex(row['salt']),n=16384,r=8,p=1).hex(),row['password_hash']): return 'customer:'+a.username
+ raise HTTPException(401,headers={'WWW-Authenticate':'Basic'})
+class Customer(BaseModel):
+ username:str=Field(min_length=3,max_length=128,pattern=r'^[a-zA-Z0-9_.@-]+
+@app.get('/',response_class=HTMLResponse,dependencies=[Depends(auth)])
+def home(): return open('static/index.html').read()
+class Site(BaseModel):
+ domain:str=Field(max_length=253)
+@app.post('/api/sites',dependencies=[Depends(auth)])
+def add(s:Site,owner:str=Depends(auth)):
+ domain=s.domain.strip().lower()
+ if not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?',domain) or '..' in domain: raise HTTPException(400,'Enter a hostname only')
+ with db() as c:
+  return c.execute('INSERT INTO sites(id,domain,owner) VALUES (%s,%s,%s) ON CONFLICT(owner,domain) DO UPDATE SET domain=excluded.domain RETURNING id,domain',(secrets.token_urlsafe(24),domain,owner)).fetchone()
+@app.get('/api/sites',dependencies=[Depends(auth)])
+def sites(owner:str=Depends(auth)):
+ with db() as c:return c.execute('SELECT id,domain FROM sites WHERE owner=%s ORDER BY domain',(owner,)).fetchall()
+@app.get('/api/stats/{site}',dependencies=[Depends(auth)])
+def stats(site:str,owner:str=Depends(auth)):
+ with db() as c:
+  require_site(c,site,owner)
+  totals=c.execute("SELECT count(*) AS views,count(DISTINCT visitor) AS visitors FROM events WHERE site=%s AND created > now()-interval '7 days'",(site,)).fetchone()
+  recent=c.execute("SELECT path,created,visitor FROM events WHERE site=%s ORDER BY created DESC LIMIT 50",(site,)).fetchall()
+  leads=c.execute("SELECT visitor,count(*) AS views,least(100,count(*)*5+count(*) FILTER (WHERE path LIKE '%%pricing%%')*20) AS score FROM events WHERE site=%s AND created > now()-interval '7 days' GROUP BY visitor ORDER BY score DESC LIMIT 20",(site,)).fetchall()
+ return dict(totals=totals,recent=recent,leads=leads)
+@app.delete('/api/sites/{site}',dependencies=[Depends(auth)])
+def delete(site:str,owner:str=Depends(auth)):
+ with db() as c:
+  require_site(c,site,owner)
+  c.execute('DELETE FROM sites WHERE id=%s AND owner=%s',(site,owner))
+ return {'ok':True}
+@app.post('/collect/{site}')
+async def collect(site:str,r:Request):
+ origin=r.headers.get('origin','')
+ try: host=urlsplit(origin).hostname
+ except ValueError:return Response(status_code=400)
+ if r.headers.get('sec-gpc')=='1' or r.headers.get('dnt')=='1':return Response(status_code=204)
+ body=bytearray()
+ async for chunk in r.stream():
+  body.extend(chunk)
+  if len(body)>2048:return Response(status_code=413)
+ try:
+  data=json.loads(body); visitor=data['visitor']; path=data['path']
+  if not isinstance(visitor,str) or len(visitor)>64 or not isinstance(path,str) or not path.startswith('/') or len(path)>512:return Response(status_code=400)
+ except (ValueError,KeyError,TypeError):return Response(status_code=400)
+ return await run_in_threadpool(store_event,site,host,origin,visitor,path)
+def store_event(site,host,origin,visitor,path):
+ with db() as c:
+  s=c.execute('SELECT domain FROM sites WHERE id=%s',(site,)).fetchone()
+  if not s or host!=s['domain']:return Response(status_code=403)
+  limit=c.execute("INSERT INTO collection_limits VALUES (%s,date_trunc('minute',now()),1) ON CONFLICT(site,minute) DO UPDATE SET hits=collection_limits.hits+1 WHERE collection_limits.hits<600 RETURNING hits",(site,)).fetchone()
+  if not limit:return Response(status_code=429)
+  c.execute('INSERT INTO events(site,visitor,path) VALUES (%s,%s,%s)',(site,hashlib.sha256((site+visitor).encode()).hexdigest()[:16],path.split('?')[0].split('#')[0]))
+ return Response(status_code=204,headers={'Access-Control-Allow-Origin':origin})
+app.mount('/static',StaticFiles(directory='static'),name='static')
+)
+ password:str=Field(min_length=16,max_length=256)
+@app.post('/api/admin/customers',status_code=201)
+def provision(customer:Customer,owner:str=Depends(auth)):
+ if owner!='admin': raise HTTPException(403)
+ if customer.username==USER: raise HTTPException(409)
+ salt=secrets.token_hex(16)
+ digest=hashlib.scrypt(customer.password.encode(),salt=bytes.fromhex(salt),n=16384,r=8,p=1).hex()
+ with db() as c:
+  row=c.execute('INSERT INTO customers VALUES (%s,%s,%s) ON CONFLICT DO NOTHING RETURNING username',(customer.username,salt,digest)).fetchone()
+ if not row: raise HTTPException(409)
+ return row
+def require_site(c,site,owner):
+ if not c.execute('SELECT id FROM sites WHERE id=%s AND owner=%s',(site,owner)).fetchone(): raise HTTPException(404)
 @app.get('/',response_class=HTMLResponse,dependencies=[Depends(auth)])
 def home(): return open('static/index.html').read()
 class Site(BaseModel):
