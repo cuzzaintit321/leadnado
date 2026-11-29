@@ -1,4 +1,5 @@
-import os, secrets, hashlib, hmac, json
+import os, secrets, hashlib, hmac, json, asyncio, re
+from starlette.concurrency import run_in_threadpool
 from fastapi import FastAPI, Request, HTTPException, Depends
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.responses import HTMLResponse, Response
@@ -16,8 +17,38 @@ async def lifespan(app):
   c.execute('CREATE TABLE IF NOT EXISTS sites (id text PRIMARY KEY, domain text UNIQUE NOT NULL)')
   c.execute('CREATE TABLE IF NOT EXISTS events (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, site text REFERENCES sites(id) ON DELETE CASCADE, visitor text NOT NULL, path text NOT NULL, created timestamptz DEFAULT now())')
   c.execute('CREATE INDEX IF NOT EXISTS events_site_time ON events(site,created)')
- yield
+  c.execute('CREATE TABLE IF NOT EXISTS collection_limits (site text REFERENCES sites(id) ON DELETE CASCADE, minute timestamptz, hits integer NOT NULL, PRIMARY KEY(site,minute))')
+ async def cleanup():
+  while True:
+   try:
+    await run_in_threadpool(purge)
+   except Exception:
+    import logging
+    logging.exception('Retention cleanup failed')
+   await asyncio.sleep(3600)
+ task=asyncio.create_task(cleanup())
+ try: yield
+ finally:
+  task.cancel()
+  await asyncio.gather(task,return_exceptions=True)
+def purge():
+ with db() as c:
+  c.execute("DELETE FROM events WHERE created < now() - interval '30 days'")
+  c.execute("DELETE FROM collection_limits WHERE minute < now() - interval '1 hour'")
 app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+@app.middleware('http')
+async def headers(request, call_next):
+ response=await call_next(request)
+ response.headers['X-Content-Type-Options']='nosniff'
+ response.headers['Referrer-Policy']='no-referrer'
+ response.headers['X-Frame-Options']='DENY'
+ if not request.url.path.startswith('/static/'):
+  response.headers['Cache-Control']='no-store'
+ return response
+@app.get('/healthz')
+def health():
+ with db() as c: c.execute('SELECT 1')
+ return {'ok':True}
 security=HTTPBasic()
 def auth(a:HTTPBasicCredentials=Depends(security)):
  if not (hmac.compare_digest(a.username.encode(),USER.encode()) and hmac.compare_digest(a.password.encode(),PASSWORD.encode())): raise HTTPException(401,headers={'WWW-Authenticate':'Basic'})
@@ -28,7 +59,7 @@ class Site(BaseModel):
 @app.post('/api/sites',dependencies=[Depends(auth)])
 def add(s:Site):
  domain=s.domain.strip().lower()
- if not domain or any(x in domain for x in '/:@ ?#'): raise HTTPException(400,'Enter a hostname only')
+ if not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?',domain) or '..' in domain: raise HTTPException(400,'Enter a hostname only')
  with db() as c:
   return c.execute('INSERT INTO sites VALUES (%s,%s) ON CONFLICT(domain) DO UPDATE SET domain=excluded.domain RETURNING *',(secrets.token_urlsafe(24),domain)).fetchone()
 @app.get('/api/sites',dependencies=[Depends(auth)])
@@ -37,7 +68,6 @@ def sites():
 @app.get('/api/stats/{site}',dependencies=[Depends(auth)])
 def stats(site:str):
  with db() as c:
-  c.execute("DELETE FROM events WHERE created < now() - interval '30 days'")
   totals=c.execute("SELECT count(*) AS views,count(DISTINCT visitor) AS visitors FROM events WHERE site=%s AND created > now()-interval '7 days'",(site,)).fetchone()
   recent=c.execute("SELECT path,created,visitor FROM events WHERE site=%s ORDER BY created DESC LIMIT 50",(site,)).fetchall()
   leads=c.execute("SELECT visitor,count(*) AS views,least(100,count(*)*5+count(*) FILTER (WHERE path LIKE '%%pricing%%')*20) AS score FROM events WHERE site=%s AND created > now()-interval '7 days' GROUP BY visitor ORDER BY score DESC LIMIT 20",(site,)).fetchall()
@@ -60,9 +90,13 @@ async def collect(site:str,r:Request):
   data=json.loads(body); visitor=data['visitor']; path=data['path']
   if not isinstance(visitor,str) or len(visitor)>64 or not isinstance(path,str) or not path.startswith('/') or len(path)>512:return Response(status_code=400)
  except (ValueError,KeyError,TypeError):return Response(status_code=400)
+ return await run_in_threadpool(store_event,site,host,origin,visitor,path)
+def store_event(site,host,origin,visitor,path):
  with db() as c:
   s=c.execute('SELECT domain FROM sites WHERE id=%s',(site,)).fetchone()
   if not s or host!=s['domain']:return Response(status_code=403)
+  limit=c.execute("INSERT INTO collection_limits VALUES (%s,date_trunc('minute',now()),1) ON CONFLICT(site,minute) DO UPDATE SET hits=collection_limits.hits+1 WHERE collection_limits.hits<600 RETURNING hits",(site,)).fetchone()
+  if not limit:return Response(status_code=429)
   c.execute('INSERT INTO events(site,visitor,path) VALUES (%s,%s,%s)',(site,hashlib.sha256((site+visitor).encode()).hexdigest()[:16],path.split('?')[0].split('#')[0]))
  return Response(status_code=204,headers={'Access-Control-Allow-Origin':origin})
 app.mount('/static',StaticFiles(directory='static'),name='static')
