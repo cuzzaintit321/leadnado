@@ -1,3 +1,7 @@
+![LeadNado product concept banner](cover.png)
+
+*Product concept illustration; some depicted features are planned.*
+
 # LeadNado
 
 **Visitor intelligence and consent-based lead generation.**
