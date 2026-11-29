@@ -23,6 +23,8 @@ async def lifespan(app):
   c.execute("CREATE TABLE IF NOT EXISTS contacts (id text PRIMARY KEY, owner text NOT NULL, email text NOT NULL, name text NOT NULL, permission_note text NOT NULL, created timestamptz DEFAULT now(), UNIQUE(owner,email))")
   c.execute("CREATE TABLE IF NOT EXISTS campaign_drafts (id text PRIMARY KEY, owner text NOT NULL, subject text NOT NULL, body text NOT NULL, created timestamptz DEFAULT now())")
   c.execute("CREATE TABLE IF NOT EXISTS auth_limits (bucket text PRIMARY KEY, hits integer NOT NULL, expires timestamptz NOT NULL)")
+  c.execute("CREATE TABLE IF NOT EXISTS billing_events (id text PRIMARY KEY, event_type text NOT NULL, received timestamptz DEFAULT now())")
+  c.execute("CREATE TABLE IF NOT EXISTS billing_checkouts (session_id text PRIMARY KEY, owner text NOT NULL, payment_status text NOT NULL, received timestamptz DEFAULT now())")
   c.execute('CREATE INDEX IF NOT EXISTS events_site_time ON events(site,created)')
   c.execute('CREATE TABLE IF NOT EXISTS collection_limits (site text REFERENCES sites(id) ON DELETE CASCADE, minute timestamptz, hits integer NOT NULL, PRIMARY KEY(site,minute))')
  async def cleanup():
@@ -217,4 +219,38 @@ def checkout(data:CheckoutRequest,owner:str=Depends(auth)):
   with urllib.request.urlopen(req,timeout=15) as response: result=json.load(response)
  except Exception: raise HTTPException(502,'Billing provider unavailable')
  return {'url':result['url'],'test_mode':True}
+@app.post('/api/billing/webhook')
+async def stripe_webhook(request:Request):
+ import time
+ secret=os.getenv('STRIPE_WEBHOOK_SECRET','')
+ if not secret: raise HTTPException(503,'Webhook not configured')
+ raw=bytearray()
+ async for chunk in request.stream():
+  raw.extend(chunk)
+  if len(raw)>262144: raise HTTPException(413)
+ try:
+  fields=[part.split('=',1) for part in request.headers.get('stripe-signature','').split(',')]
+  timestamp=int(next(v for k,v in fields if k=='t'))
+  signatures=[v for k,v in fields if k=='v1']
+  expected=hmac.new(secret.encode(),str(timestamp).encode()+b'.'+raw,hashlib.sha256).hexdigest()
+  if abs(time.time()-timestamp)>300 or not any(hmac.compare_digest(expected,v) for v in signatures): raise ValueError()
+  event=json.loads(raw)
+  if event.get('livemode') is not False: raise ValueError()
+  event_id=event['id']; event_type=event['type']
+ except (ValueError,KeyError,TypeError,StopIteration): raise HTTPException(400,'Invalid webhook')
+ return await run_in_threadpool(record_billing_event,event_id,event_type,event)
+def record_billing_event(event_id,event_type,event):
+ with db() as c:
+  row=c.execute('INSERT INTO billing_events(id,event_type) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING id',(event_id,event_type)).fetchone()
+  if row and event_type=='checkout.session.completed':
+   obj=event['data']['object']
+   owner=obj.get('client_reference_id','')
+   if isinstance(owner,str) and owner.startswith('customer:') and c.execute('SELECT 1 FROM customers WHERE username=%s',(owner[9:],)).fetchone():
+    c.execute('INSERT INTO billing_checkouts(session_id,owner,payment_status) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING',(obj['id'],owner,obj.get('payment_status','unknown')))
+ return {'received':True}
+@app.get('/api/billing/status')
+def billing_status(owner:str=Depends(auth)):
+ with db() as c:
+  rows=c.execute('SELECT session_id,payment_status,received FROM billing_checkouts WHERE owner=%s ORDER BY received DESC LIMIT 10',(owner,)).fetchall()
+ return {'test_mode':True,'checkouts':rows,'paid_entitlements_enabled':False}
 app.mount('/static',StaticFiles(directory='static'),name='static')
