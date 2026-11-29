@@ -5,6 +5,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Validate Python syntax
+        run: python3 -m py_compile app.py
       - name: Start stack
         run: |
           printf 'DB_PASSWORD=%s\nADMIN_PASSWORD=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > .env
@@ -16,6 +18,10 @@ jobs:
           set +a
           curl --retry 20 --retry-all-errors --retry-delay 2 -fsS -u "admin:$ADMIN_PASSWORD" http://localhost:8185/api/sites
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8185/api/sites)" = 401
+      - name: Verify public routes
+        run: |
+          curl -fsS http://localhost:8185/healthz
+          curl -fsS http://localhost:8185/welcome > /dev/null
       - name: Logs
         if: failure()
         run: docker compose logs
