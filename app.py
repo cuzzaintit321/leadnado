@@ -21,6 +21,7 @@ async def lifespan(app):
   c.execute('ALTER TABLE sites DROP CONSTRAINT IF EXISTS sites_domain_key')
   c.execute('CREATE UNIQUE INDEX IF NOT EXISTS sites_owner_domain ON sites(owner,domain)')
   c.execute("CREATE TABLE IF NOT EXISTS contacts (id text PRIMARY KEY, owner text NOT NULL, email text NOT NULL, name text NOT NULL, permission_note text NOT NULL, created timestamptz DEFAULT now(), UNIQUE(owner,email))")
+  c.execute("CREATE TABLE IF NOT EXISTS campaign_drafts (id text PRIMARY KEY, owner text NOT NULL, subject text NOT NULL, body text NOT NULL, created timestamptz DEFAULT now())")
   c.execute('CREATE INDEX IF NOT EXISTS events_site_time ON events(site,created)')
   c.execute('CREATE TABLE IF NOT EXISTS collection_limits (site text REFERENCES sites(id) ON DELETE CASCADE, minute timestamptz, hits integer NOT NULL, PRIMARY KEY(site,minute))')
  async def cleanup():
@@ -149,5 +150,21 @@ def contacts(owner:str=Depends(auth)):
 def delete_contact(contact:str,owner:str=Depends(auth)):
  with db() as c:
   if not c.execute('DELETE FROM contacts WHERE id=%s AND owner=%s RETURNING id',(contact,owner)).fetchone(): raise HTTPException(404)
+ return {'ok':True}
+class Draft(BaseModel):
+ subject:str=Field(min_length=1,max_length=200)
+ body:str=Field(min_length=1,max_length=20000)
+@app.post('/api/campaigns',status_code=201)
+def create_draft(draft:Draft,owner:str=Depends(auth)):
+ with db() as c:
+  return c.execute('INSERT INTO campaign_drafts(id,owner,subject,body) VALUES (%s,%s,%s,%s) RETURNING id,subject,body,created',(secrets.token_urlsafe(24),owner,draft.subject,draft.body)).fetchone()
+@app.get('/api/campaigns')
+def list_drafts(owner:str=Depends(auth)):
+ with db() as c:
+  return c.execute('SELECT id,subject,body,created FROM campaign_drafts WHERE owner=%s ORDER BY created DESC LIMIT 100',(owner,)).fetchall()
+@app.delete('/api/campaigns/{draft}')
+def delete_draft(draft:str,owner:str=Depends(auth)):
+ with db() as c:
+  if not c.execute('DELETE FROM campaign_drafts WHERE id=%s AND owner=%s RETURNING id',(draft,owner)).fetchone(): raise HTTPException(404)
  return {'ok':True}
 app.mount('/static',StaticFiles(directory='static'),name='static')
