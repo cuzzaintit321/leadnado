@@ -22,6 +22,40 @@ jobs:
         run: |
           curl -fsS http://localhost:8185/healthz
           curl -fsS http://localhost:8185/welcome > /dev/null
+      - name: Verify tenant isolation and quotas
+        run: |
+          set -a
+          source .env
+          set +a
+          python3 - <<'PY'
+          import urllib.request, urllib.error, json, base64, os
+          def call(path, user=None, password=None, data=None, method='GET', expected=200):
+              headers={}
+              if user: headers['Authorization']='Basic '+base64.b64encode((user+':'+password).encode()).decode()
+              if data is not None: headers['Content-Type']='application/json'
+              req=urllib.request.Request('http://localhost:8185'+path, data=json.dumps(data).encode() if data is not None else None, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(req,timeout=10) as res:
+                      assert res.status==expected,(path,res.status,expected)
+                      return json.load(res)
+              except urllib.error.HTTPError as e:
+                  assert e.code==expected,(path,e.code,expected)
+          admin=os.environ['ADMIN_PASSWORD']
+          password='ci-only-password-12345'
+          for name in ('tenant-a','tenant-b'):
+              call('/api/admin/customers','admin',admin,{'username':name,'password':password},'POST',201)
+          site=call('/api/sites','tenant-a',password,{'domain':'example.com'},'POST')
+          call('/api/stats/'+site['id'],'tenant-b',password,expected=404)
+          assert call('/api/sites','tenant-b',password)==[]
+          call('/api/sites','tenant-a',password,{'domain':'example.org'},'POST')
+          call('/api/sites','tenant-a',password,{'domain':'example.net'},'POST',409)
+          contact=call('/api/contacts','tenant-a',password,{'email':'test@example.com','name':'Test','permission_note':'Synthetic CI fixture'},'POST',201)
+          assert call('/api/contacts','tenant-b',password)==[]
+          call('/api/contacts/'+contact['id'],'tenant-b',password,method='DELETE',expected=404)
+          draft=call('/api/campaigns','tenant-a',password,{'subject':'Test','body':'Synthetic draft'},'POST',201)
+          assert call('/api/campaigns','tenant-b',password)==[]
+          call('/api/campaigns/'+draft['id'],'tenant-b',password,method='DELETE',expected=404)
+          PY
       - name: Logs
         if: failure()
         run: docker compose logs
