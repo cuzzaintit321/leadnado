@@ -20,6 +20,7 @@ async def lifespan(app):
   c.execute("ALTER TABLE sites ADD COLUMN IF NOT EXISTS owner text NOT NULL DEFAULT 'admin'")
   c.execute('ALTER TABLE sites DROP CONSTRAINT IF EXISTS sites_domain_key')
   c.execute('CREATE UNIQUE INDEX IF NOT EXISTS sites_owner_domain ON sites(owner,domain)')
+  c.execute("CREATE TABLE IF NOT EXISTS contacts (id text PRIMARY KEY, owner text NOT NULL, email text NOT NULL, name text NOT NULL, permission_note text NOT NULL, created timestamptz DEFAULT now(), UNIQUE(owner,email))")
   c.execute('CREATE INDEX IF NOT EXISTS events_site_time ON events(site,created)')
   c.execute('CREATE TABLE IF NOT EXISTS collection_limits (site text REFERENCES sites(id) ON DELETE CASCADE, minute timestamptz, hits integer NOT NULL, PRIMARY KEY(site,minute))')
  async def cleanup():
@@ -62,7 +63,21 @@ def auth(a:HTTPBasicCredentials=Depends(security)):
  if row and hmac.compare_digest(hashlib.scrypt(a.password.encode(),salt=bytes.fromhex(row['salt']),n=16384,r=8,p=1).hex(),row['password_hash']): return 'customer:'+a.username
  raise HTTPException(401,headers={'WWW-Authenticate':'Basic'})
 class Customer(BaseModel):
- username:str=Field(min_length=3,max_length=128,pattern=r'^[a-zA-Z0-9_.@-]+
+ username:str=Field(min_length=3,max_length=128,pattern=r'^[a-zA-Z0-9_.@-]+$'
+)
+ password:str=Field(min_length=16,max_length=256)
+@app.post('/api/admin/customers',status_code=201)
+def provision(customer:Customer,owner:str=Depends(auth)):
+ if owner!='admin': raise HTTPException(403)
+ if customer.username==USER: raise HTTPException(409)
+ salt=secrets.token_hex(16)
+ digest=hashlib.scrypt(customer.password.encode(),salt=bytes.fromhex(salt),n=16384,r=8,p=1).hex()
+ with db() as c:
+  row=c.execute('INSERT INTO customers VALUES (%s,%s,%s) ON CONFLICT DO NOTHING RETURNING username',(customer.username,salt,digest)).fetchone()
+ if not row: raise HTTPException(409)
+ return row
+def require_site(c,site,owner):
+ if not c.execute('SELECT id FROM sites WHERE id=%s AND owner=%s',(site,owner)).fetchone(): raise HTTPException(404)
 @app.get('/welcome',response_class=HTMLResponse)
 def welcome(): return open('static/landing.html').read()
 @app.get('/',response_class=HTMLResponse,dependencies=[Depends(auth)])
@@ -115,66 +130,24 @@ def store_event(site,host,origin,visitor,path):
   if not limit:return Response(status_code=429)
   c.execute('INSERT INTO events(site,visitor,path) VALUES (%s,%s,%s)',(site,hashlib.sha256((site+visitor).encode()).hexdigest()[:16],path.split('?')[0].split('#')[0]))
  return Response(status_code=204,headers={'Access-Control-Allow-Origin':origin})
-app.mount('/static',StaticFiles(directory='static'),name='static')
-)
- password:str=Field(min_length=16,max_length=256)
-@app.post('/api/admin/customers',status_code=201)
-def provision(customer:Customer,owner:str=Depends(auth)):
- if owner!='admin': raise HTTPException(403)
- if customer.username==USER: raise HTTPException(409)
- salt=secrets.token_hex(16)
- digest=hashlib.scrypt(customer.password.encode(),salt=bytes.fromhex(salt),n=16384,r=8,p=1).hex()
+class Contact(BaseModel):
+ email:str=Field(min_length=3,max_length=254)
+ name:str=Field(max_length=200)
+ permission_note:str=Field(min_length=5,max_length=1000)
+@app.post('/api/contacts',status_code=201)
+def add_contact(contact:Contact,owner:str=Depends(auth)):
+ email=contact.email.strip().lower()
+ if not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+',email): raise HTTPException(400,'Invalid email')
  with db() as c:
-  row=c.execute('INSERT INTO customers VALUES (%s,%s,%s) ON CONFLICT DO NOTHING RETURNING username',(customer.username,salt,digest)).fetchone()
+  row=c.execute('INSERT INTO contacts(id,owner,email,name,permission_note) VALUES (%s,%s,%s,%s,%s) ON CONFLICT(owner,email) DO NOTHING RETURNING id,email,name,permission_note',(secrets.token_urlsafe(24),owner,email,contact.name,contact.permission_note)).fetchone()
  if not row: raise HTTPException(409)
  return row
-def require_site(c,site,owner):
- if not c.execute('SELECT id FROM sites WHERE id=%s AND owner=%s',(site,owner)).fetchone(): raise HTTPException(404)
-@app.get('/',response_class=HTMLResponse,dependencies=[Depends(auth)])
-def home(): return open('static/index.html').read()
-class Site(BaseModel):
- domain:str=Field(max_length=253)
-@app.post('/api/sites',dependencies=[Depends(auth)])
-def add(s:Site):
- domain=s.domain.strip().lower()
- if not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?',domain) or '..' in domain: raise HTTPException(400,'Enter a hostname only')
+@app.get('/api/contacts')
+def contacts(owner:str=Depends(auth)):
+ with db() as c: return c.execute('SELECT id,email,name,permission_note,created FROM contacts WHERE owner=%s ORDER BY created DESC LIMIT 1000',(owner,)).fetchall()
+@app.delete('/api/contacts/{contact}')
+def delete_contact(contact:str,owner:str=Depends(auth)):
  with db() as c:
-  return c.execute('INSERT INTO sites VALUES (%s,%s) ON CONFLICT(domain) DO UPDATE SET domain=excluded.domain RETURNING *',(secrets.token_urlsafe(24),domain)).fetchone()
-@app.get('/api/sites',dependencies=[Depends(auth)])
-def sites():
- with db() as c:return c.execute('SELECT * FROM sites ORDER BY domain').fetchall()
-@app.get('/api/stats/{site}',dependencies=[Depends(auth)])
-def stats(site:str):
- with db() as c:
-  totals=c.execute("SELECT count(*) AS views,count(DISTINCT visitor) AS visitors FROM events WHERE site=%s AND created > now()-interval '7 days'",(site,)).fetchone()
-  recent=c.execute("SELECT path,created,visitor FROM events WHERE site=%s ORDER BY created DESC LIMIT 50",(site,)).fetchall()
-  leads=c.execute("SELECT visitor,count(*) AS views,least(100,count(*)*5+count(*) FILTER (WHERE path LIKE '%%pricing%%')*20) AS score FROM events WHERE site=%s AND created > now()-interval '7 days' GROUP BY visitor ORDER BY score DESC LIMIT 20",(site,)).fetchall()
- return dict(totals=totals,recent=recent,leads=leads)
-@app.delete('/api/sites/{site}',dependencies=[Depends(auth)])
-def delete(site:str):
- with db() as c:c.execute('DELETE FROM sites WHERE id=%s',(site,))
+  if not c.execute('DELETE FROM contacts WHERE id=%s AND owner=%s RETURNING id',(contact,owner)).fetchone(): raise HTTPException(404)
  return {'ok':True}
-@app.post('/collect/{site}')
-async def collect(site:str,r:Request):
- origin=r.headers.get('origin','')
- try: host=urlsplit(origin).hostname
- except ValueError:return Response(status_code=400)
- if r.headers.get('sec-gpc')=='1' or r.headers.get('dnt')=='1':return Response(status_code=204)
- body=bytearray()
- async for chunk in r.stream():
-  body.extend(chunk)
-  if len(body)>2048:return Response(status_code=413)
- try:
-  data=json.loads(body); visitor=data['visitor']; path=data['path']
-  if not isinstance(visitor,str) or len(visitor)>64 or not isinstance(path,str) or not path.startswith('/') or len(path)>512:return Response(status_code=400)
- except (ValueError,KeyError,TypeError):return Response(status_code=400)
- return await run_in_threadpool(store_event,site,host,origin,visitor,path)
-def store_event(site,host,origin,visitor,path):
- with db() as c:
-  s=c.execute('SELECT domain FROM sites WHERE id=%s',(site,)).fetchone()
-  if not s or host!=s['domain']:return Response(status_code=403)
-  limit=c.execute("INSERT INTO collection_limits VALUES (%s,date_trunc('minute',now()),1) ON CONFLICT(site,minute) DO UPDATE SET hits=collection_limits.hits+1 WHERE collection_limits.hits<600 RETURNING hits",(site,)).fetchone()
-  if not limit:return Response(status_code=429)
-  c.execute('INSERT INTO events(site,visitor,path) VALUES (%s,%s,%s)',(site,hashlib.sha256((site+visitor).encode()).hexdigest()[:16],path.split('?')[0].split('#')[0]))
- return Response(status_code=204,headers={'Access-Control-Allow-Origin':origin})
 app.mount('/static',StaticFiles(directory='static'),name='static')
