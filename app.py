@@ -272,4 +272,15 @@ def billing_status(owner:str=Depends(auth)):
   rows=c.execute('SELECT session_id,payment_status,received FROM billing_checkouts WHERE owner=%s ORDER BY received DESC LIMIT 10',(owner,)).fetchall()
   subscriptions=c.execute('SELECT id,status,plan FROM subscriptions WHERE owner=%s ORDER BY event_time DESC',(owner,)).fetchall()
  return {'test_mode':True,'checkouts':rows,'subscriptions':subscriptions,'paid_entitlements_enabled':os.getenv('ENABLE_TEST_ENTITLEMENTS')=='1'}
+@app.get('/api/contacts/export')
+def export_contacts(owner:str=Depends(auth)):
+ import csv,io
+ with db() as c:
+  rows=c.execute('SELECT email,name,permission_note FROM contacts WHERE owner=%s ORDER BY created DESC',(owner,)).fetchall()
+ output=io.StringIO()
+ writer=csv.writer(output)
+ writer.writerow(['email','name','permission_note'])
+ for row in rows:
+  writer.writerow([("'"+v if v.startswith(('=','+','-','@','\\t','\\r')) else v) for v in (row['email'],row['name'],row['permission_note'])])
+ return Response(output.getvalue(),media_type='text/csv',headers={'Content-Disposition':'attachment; filename="leadnado-contacts.csv"'})
 app.mount('/static',StaticFiles(directory='static'),name='static')
