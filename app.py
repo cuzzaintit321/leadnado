@@ -167,4 +167,24 @@ def delete_draft(draft:str,owner:str=Depends(auth)):
  with db() as c:
   if not c.execute('DELETE FROM campaign_drafts WHERE id=%s AND owner=%s RETURNING id',(draft,owner)).fetchone(): raise HTTPException(404)
  return {'ok':True}
+@app.get('/api/integrations')
+def integrations(owner:str=Depends(auth)):
+ return {'ai_configured':bool(os.getenv('OPENAI_API_KEY') and os.getenv('OPENAI_MODEL')),'billing_enabled':False,'email_delivery_enabled':False,'enrichment_enabled':False}
+class DraftPrompt(BaseModel):
+ brief:str=Field(min_length=5,max_length=2000)
+@app.post('/api/ai/draft')
+def ai_draft(prompt:DraftPrompt,owner:str=Depends(auth)):
+ import urllib.request
+ key=os.getenv('OPENAI_API_KEY')
+ model=os.getenv('OPENAI_MODEL')
+ if not key or not model: raise HTTPException(503,'AI integration not configured')
+ if owner!='admin': raise HTTPException(403,'AI is restricted to administrator during beta')
+ payload={'model':model,'input':prompt.brief,'instructions':'Draft a permission-based marketing email for human review. Do not invent claims or imply a prior relationship. Return subject and body.','max_output_tokens':600,'store':False}
+ req=urllib.request.Request('https://api.openai.com/v1/responses',data=json.dumps(payload).encode(),headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'},method='POST')
+ try:
+  with urllib.request.urlopen(req,timeout=30) as response: result=json.load(response)
+ except Exception: raise HTTPException(502,'AI provider request failed')
+ draft='\\n'.join(part.get('text','') for item in result.get('output',[]) for part in item.get('content',[]) if part.get('type')=='output_text')
+ if not draft: raise HTTPException(502,'No draft returned')
+ return {'draft':draft,'requires_review':True}
 app.mount('/static',StaticFiles(directory='static'),name='static')
