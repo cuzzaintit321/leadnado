@@ -25,6 +25,7 @@ async def lifespan(app):
   c.execute("CREATE TABLE IF NOT EXISTS auth_limits (bucket text PRIMARY KEY, hits integer NOT NULL, expires timestamptz NOT NULL)")
   c.execute("CREATE TABLE IF NOT EXISTS billing_events (id text PRIMARY KEY, event_type text NOT NULL, received timestamptz DEFAULT now())")
   c.execute("CREATE TABLE IF NOT EXISTS billing_checkouts (session_id text PRIMARY KEY, owner text NOT NULL, payment_status text NOT NULL, received timestamptz DEFAULT now())")
+  c.execute("CREATE TABLE IF NOT EXISTS subscriptions (id text PRIMARY KEY, owner text NOT NULL, status text NOT NULL, plan text NOT NULL, event_time bigint NOT NULL)")
   c.execute('CREATE INDEX IF NOT EXISTS events_site_time ON events(site,created)')
   c.execute('CREATE TABLE IF NOT EXISTS collection_limits (site text REFERENCES sites(id) ON DELETE CASCADE, minute timestamptz, hits integer NOT NULL, PRIMARY KEY(site,minute))')
  async def cleanup():
@@ -213,7 +214,7 @@ def checkout(data:CheckoutRequest,owner:str=Depends(auth)):
  prices={p:os.getenv('STRIPE_PRICE_'+p.upper(),'') for p in ('pro','business','agency')}
  price=prices.get(data.plan)
  if not key.startswith('sk_test_') or not base.startswith('https://') or not price: raise HTTPException(503,'Test billing not configured')
- fields={'mode':'subscription','line_items[0][price]':price,'line_items[0][quantity]':'1','client_reference_id':owner,'success_url':base+'/welcome?checkout=complete','cancel_url':base+'/welcome?checkout=cancelled'}
+ fields={'mode':'subscription','line_items[0][price]':price,'line_items[0][quantity]':'1','client_reference_id':owner,'subscription_data[metadata][owner]':owner,'subscription_data[metadata][plan]':data.plan,'success_url':base+'/welcome?checkout=complete','cancel_url':base+'/welcome?checkout=cancelled'}
  req=urllib.request.Request('https://api.stripe.com/v1/checkout/sessions',data=urlencode(fields).encode(),headers={'Authorization':'Bearer '+key},method='POST')
  try:
   with urllib.request.urlopen(req,timeout=15) as response: result=json.load(response)
@@ -247,10 +248,19 @@ def record_billing_event(event_id,event_type,event):
    owner=obj.get('client_reference_id','')
    if isinstance(owner,str) and owner.startswith('customer:') and c.execute('SELECT 1 FROM customers WHERE username=%s',(owner[9:],)).fetchone():
     c.execute('INSERT INTO billing_checkouts(session_id,owner,payment_status) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING',(obj['id'],owner,obj.get('payment_status','unknown')))
+  if row and event_type in ('customer.subscription.created','customer.subscription.updated','customer.subscription.deleted'):
+   obj=event['data']['object']
+   metadata=obj.get('metadata') or {}
+   owner=metadata.get('owner','')
+   plan=metadata.get('plan','')
+   if isinstance(owner,str) and owner.startswith('customer:') and plan in ('pro','business','agency') and c.execute('SELECT 1 FROM customers WHERE username=%s',(owner[9:],)).fetchone():
+    status='canceled' if event_type.endswith('.deleted') else obj.get('status','unknown')
+    c.execute("INSERT INTO subscriptions VALUES (%s,%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET status=excluded.status,plan=excluded.plan,event_time=excluded.event_time WHERE subscriptions.owner=excluded.owner AND subscriptions.event_time<excluded.event_time",(obj['id'],owner,status,plan,int(event['created'])))
  return {'received':True}
 @app.get('/api/billing/status')
 def billing_status(owner:str=Depends(auth)):
  with db() as c:
   rows=c.execute('SELECT session_id,payment_status,received FROM billing_checkouts WHERE owner=%s ORDER BY received DESC LIMIT 10',(owner,)).fetchall()
- return {'test_mode':True,'checkouts':rows,'paid_entitlements_enabled':False}
+  subscriptions=c.execute('SELECT id,status,plan FROM subscriptions WHERE owner=%s ORDER BY event_time DESC',(owner,)).fetchall()
+ return {'test_mode':True,'checkouts':rows,'subscriptions':subscriptions,'paid_entitlements_enabled':False}
 app.mount('/static',StaticFiles(directory='static'),name='static')
