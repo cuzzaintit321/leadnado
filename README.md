@@ -59,6 +59,17 @@ This is an initial account-isolation implementation, not a complete authenticati
 
 Call the tracking function only after appropriate consent. The prototype honors browser GPC and DNT signals, excludes URL query strings, and does not collect names or email addresses. Browser identifiers are pseudonymous, not proof of identity. Do not deploy publicly until security, retention and applicable privacy obligations have been reviewed.
 
+## Beta handoff
+
+- Public product preview: /welcome
+- Authenticated analytics dashboard: /
+- Database readiness: /healthz
+- [Production checklist](docs/production.md)
+- [Commercial integration requirements](docs/integrations.md)
+- [CI results](https://github.com/cuzzaintit321/leadnado/actions)
+
+The current scope is consent-based anonymous analytics with administrator-provisioned customer accounts. Do not accept paying customers or expose administrative endpoints publicly before security and runtime verification.
+
 ## Status
 
 Initial account provisioning and tenant-scoped queries committed. Runtime, security and deployment verification pending.
