@@ -10,7 +10,7 @@ from psycopg.rows import dict_row
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 DB=os.environ['DATABASE_URL']; PASSWORD=os.environ['ADMIN_PASSWORD']; USER=os.getenv('ADMIN_USER','admin')
-def db(): return psycopg.connect(DB,row_factory=dict_row)
+def db(): return psycopg.connect(DB,row_factory=dict_row,connect_timeout=5,options='-c statement_timeout=5000')
 @asynccontextmanager
 async def lifespan(app):
  with db() as c:
@@ -63,6 +63,8 @@ def auth(a:HTTPBasicCredentials=Depends(security)):
  raise HTTPException(401,headers={'WWW-Authenticate':'Basic'})
 class Customer(BaseModel):
  username:str=Field(min_length=3,max_length=128,pattern=r'^[a-zA-Z0-9_.@-]+
+@app.get('/welcome',response_class=HTMLResponse)
+def welcome(): return open('static/landing.html').read()
 @app.get('/',response_class=HTMLResponse,dependencies=[Depends(auth)])
 def home(): return open('static/index.html').read()
 class Site(BaseModel):
