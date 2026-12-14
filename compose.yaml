@@ -1,6 +1,8 @@
 services:
   db:
     image: postgres:16
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
     environment:
       POSTGRES_DB: leadnado
@@ -15,6 +17,7 @@ services:
       retries: 20
   app:
     build: .
+    init: true
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
