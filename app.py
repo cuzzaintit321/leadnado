@@ -49,6 +49,13 @@ def purge():
 app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 @app.middleware('http')
 async def headers(request, call_next):
+ if (request.method in ("POST","PUT","PATCH","DELETE")
+     and request.url.path.startswith("/api/") and request.url.path != "/api/billing/webhook"):
+  origin=request.headers.get("origin")
+  host=request.headers.get("host","")
+  if (request.headers.get("sec-fetch-site") in ("cross-site","same-site")
+      or (origin is not None and origin not in ("https://"+host,"http://"+host))):
+   return Response("Cross-origin request denied",status_code=403)
  response=await call_next(request)
  response.headers['X-Content-Type-Options']='nosniff'
  response.headers['Referrer-Policy']='no-referrer'
@@ -281,6 +288,6 @@ def export_contacts(owner:str=Depends(auth)):
  writer=csv.writer(output)
  writer.writerow(['email','name','permission_note'])
  for row in rows:
-  writer.writerow([("'"+v if v.startswith(('=','+','-','@','\\t','\\r')) else v) for v in (row['email'],row['name'],row['permission_note'])])
+  writer.writerow([("'"+v if v.lstrip().startswith(('=','+','-','@')) or v.startswith(('\t','\r','\n')) else v) for v in (row['email'],row['name'],row['permission_note'])])
  return Response(output.getvalue(),media_type='text/csv',headers={'Content-Disposition':'attachment; filename="leadnado-contacts.csv"'})
 app.mount('/static',StaticFiles(directory='static'),name='static')
