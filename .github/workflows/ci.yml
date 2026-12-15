@@ -56,6 +56,8 @@ jobs:
           assert call('/api/campaigns','tenant-b',password)==[]
           call('/api/campaigns/'+draft['id'],'tenant-b',password,method='DELETE',expected=404)
           PY
+      - name: Restore PostgreSQL backup in an isolated container
+        run: bash scripts/backup-verify.sh
       - name: Logs
         if: failure()
         run: docker compose logs

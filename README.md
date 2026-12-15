@@ -8,7 +8,7 @@
 
 LeadNado is a self-hosted platform designed to help businesses understand website engagement and turn qualified, permission-based leads into customer relationships.
 
-> Development preview: not production-ready. Anonymous browser analytics are implemented; named identity resolution, campaigns and billing are planned.
+> Private evaluation only. Customer workspaces, anonymous analytics, consent records, campaign drafts and Stripe test checkout are available. Live delivery and production billing remain disabled.
 
 ## Current capabilities
 
@@ -72,7 +72,7 @@ The current scope is consent-based anonymous analytics with administrator-provis
 
 ## Status
 
-Initial account provisioning and tenant-scoped queries committed. Runtime, security and deployment verification pending.
+The integration suite exercises account provisioning, cross-customer access checks, quotas and PostgreSQL recovery. Verify the production environment separately.
 
 ## Commercial Licensing
 
