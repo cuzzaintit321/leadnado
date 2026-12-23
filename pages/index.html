@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="LeadNado authenticated dashboard for website analytics, permission-based contacts, and campaign drafts.">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="theme-color" content="#101827">
+  <title>LeadNado Dashboard</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body class="dashboard">
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+  <header>
+    <h1>LeadNado</h1>
+    <p>Visitor intelligence · consent-based analytics</p>
+  </header>
+  <main id="main-content">
+    <section aria-labelledby="websites-heading">
+      <h2 id="websites-heading" class="sr-only">Websites</h2>
+      <form id="add" class="form-row">
+        <div class="field">
+          <label for="domain">Website domain</label>
+          <input id="domain" placeholder="example.com" required maxlength="253" autocomplete="off">
+        </div>
+        <button type="submit">Add website</button>
+      </form>
+      <div class="form-row">
+        <div class="field">
+          <label for="sites">Selected website</label>
+          <select id="sites"></select>
+        </div>
+        <button id="refresh" type="button">Refresh</button>
+        <button id="remove" type="button" class="danger">Delete website and data</button>
+      </div>
+      <pre id="snippet" aria-label="Tracking script snippet"></pre>
+      <small>Load the script and call leadnadoTrack() only after analytics consent.</small>
+    </section>
+
+    <section aria-labelledby="summary-heading">
+      <h2 id="summary-heading">Last 7 days</h2>
+      <p id="totals" aria-live="polite">No website selected</p>
+    </section>
+
+    <section aria-labelledby="leads-heading">
+      <h2 id="leads-heading">Engaged visitors</h2>
+      <small>Anonymous browser identifiers, not identified people.</small>
+      <table id="leads"></table>
+    </section>
+
+    <section aria-labelledby="recent-heading">
+      <h2 id="recent-heading">Recent page views</h2>
+      <table id="recent"></table>
+    </section>
+
+    <section aria-labelledby="contacts-heading">
+      <h2 id="contacts-heading">Permission-based contacts</h2>
+      <p><a href="/api/contacts/export">Export contacts as CSV</a></p>
+      <form id="contactForm" class="form-row">
+        <div class="field">
+          <label for="contactName">Name</label>
+          <input id="contactName" placeholder="Name" maxlength="200">
+        </div>
+        <div class="field">
+          <label for="contactEmail">Email</label>
+          <input id="contactEmail" type="email" required placeholder="Email" maxlength="254">
+        </div>
+        <div class="field">
+          <label for="permission">Permission source</label>
+          <input id="permission" required minlength="5" maxlength="1000" placeholder="Permission source">
+        </div>
+        <button type="submit">Add contact</button>
+      </form>
+      <table id="contacts"></table>
+    </section>
+
+    <section aria-labelledby="campaigns-heading">
+      <h2 id="campaigns-heading">Campaign drafts</h2>
+      <small>Drafts only; no messages are sent.</small>
+      <form id="aiForm" class="form-row">
+        <div class="field">
+          <label for="brief">AI campaign brief</label>
+          <input id="brief" required minlength="5" maxlength="2000" placeholder="Campaign brief">
+        </div>
+        <button type="submit">Generate AI draft</button>
+      </form>
+      <p id="aiStatus" aria-live="polite"></p>
+      <form id="draftForm">
+        <div class="field">
+          <label for="subject">Subject</label>
+          <input id="subject" required maxlength="200" placeholder="Subject">
+        </div>
+        <div class="field">
+          <label for="body">Message</label>
+          <textarea id="body" required maxlength="20000" rows="6" placeholder="Message"></textarea>
+        </div>
+        <p><button type="submit">Save draft</button></p>
+      </form>
+      <table id="drafts"></table>
+    </section>
+
+    <p id="error" role="alert" aria-live="assertive"></p>
+  </main>
+</body>
+</html>

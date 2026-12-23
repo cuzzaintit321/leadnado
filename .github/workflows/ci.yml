@@ -1,6 +1,40 @@
 name: CI
+
 on: [push, pull_request]
+
+permissions:
+  contents: read
+
 jobs:
+  quality-and-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+      - name: Validate Python syntax
+        run: python -m py_compile app.py
+      - name: Run Ruff lint checks
+        run: ruff check .
+      - name: Run Bandit SAST checks
+        run: |
+          bandit app.py
+          bandit -r tests test_origin.py -s B101
+      - name: Audit Python dependencies
+        run: pip-audit
+      - name: Run automated test suite
+        run: pytest -v
+      - name: Validate Docker Compose configuration
+        env:
+          DB_PASSWORD: ci-config-check-value
+          ADMIN_PASSWORD: ci-config-check-value
+        run: docker compose config --quiet
+
   smoke:
     runs-on: ubuntu-latest
     steps:
@@ -18,28 +52,37 @@ jobs:
           set +a
           curl --retry 20 --retry-all-errors --retry-delay 2 -fsS -u "admin:$ADMIN_PASSWORD" http://localhost:8185/api/sites
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8185/api/sites)" = 401
-      - name: Verify public routes
+      - name: Verify public routes and security headers
         run: |
           curl -fsS http://localhost:8185/healthz
           curl -fsS http://localhost:8185/welcome > /dev/null
-      - name: Verify tenant isolation and quotas
+          curl -fsS http://localhost:8185/robots.txt > /dev/null
+          curl -fsS http://localhost:8185/api/plans > /dev/null
+          headers=$(curl -sI http://localhost:8185/welcome)
+          echo "$headers" | grep -qi "x-content-type-options: nosniff"
+          echo "$headers" | grep -qi "x-frame-options: DENY"
+          echo "$headers" | grep -qi "content-security-policy:"
+      - name: Verify tenant isolation, quotas, collection, and exports
         run: |
           set -a
           source .env
           set +a
           python3 - <<'PY'
           import urllib.request, urllib.error, json, base64, os
-          def call(path, user=None, password=None, data=None, method='GET', expected=200):
+          def call(path, user=None, password=None, data=None, method='GET', expected=200, extra_headers=None):
               headers={}
               if user: headers['Authorization']='Basic '+base64.b64encode((user+':'+password).encode()).decode()
               if data is not None: headers['Content-Type']='application/json'
+              if extra_headers: headers.update(extra_headers)
               req=urllib.request.Request('http://localhost:8185'+path, data=json.dumps(data).encode() if data is not None else None, headers=headers, method=method)
               try:
                   with urllib.request.urlopen(req,timeout=10) as res:
                       assert res.status==expected,(path,res.status,expected)
-                      return json.load(res)
+                      raw = res.read()
+                      return json.loads(raw) if raw and res.headers.get('content-type','').startswith('application/json') else raw.decode()
               except urllib.error.HTTPError as e:
                   assert e.code==expected,(path,e.code,expected)
+                  return None
           admin=os.environ['ADMIN_PASSWORD']
           password='ci-only-password-12345'
           for name in ('tenant-a','tenant-b'):
@@ -49,7 +92,12 @@ jobs:
           assert call('/api/sites','tenant-b',password)==[]
           call('/api/sites','tenant-a',password,{'domain':'example.org'},'POST')
           call('/api/sites','tenant-a',password,{'domain':'example.net'},'POST',409)
-          contact=call('/api/contacts','tenant-a',password,{'email':'test@example.com','name':'Test','permission_note':'Synthetic CI fixture'},'POST',201)
+          call('/collect/'+site['id'],data={'visitor':'ci-visitor','path':'/pricing?ref=ci'},method='POST',expected=204,extra_headers={'Origin':'https://example.com'})
+          stats=call('/api/stats/'+site['id'],'tenant-a',password)
+          assert stats['totals']['views']==1
+          contact=call('/api/contacts','tenant-a',password,{'email':'test@example.com','name':'=Test','permission_note':'Synthetic CI fixture'},'POST',201)
+          exported=call('/api/contacts/export','tenant-a',password)
+          assert "'=Test" in exported
           assert call('/api/contacts','tenant-b',password)==[]
           call('/api/contacts/'+contact['id'],'tenant-b',password,method='DELETE',expected=404)
           draft=call('/api/campaigns','tenant-a',password,{'subject':'Test','body':'Synthetic draft'},'POST',201)
