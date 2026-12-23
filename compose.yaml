@@ -3,7 +3,21 @@ services:
     image: postgres:16
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
     restart: unless-stopped
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: "1.0"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+      - /var/run/postgresql:rw,noexec,nosuid,size=16m,mode=1777
     environment:
       POSTGRES_DB: leadnado
       POSTGRES_USER: leadnado
@@ -11,18 +25,25 @@ services:
     volumes:
       - data:/var/lib/postgresql/data
     healthcheck:
-      test: [CMD-SHELL, 'pg_isready -U leadnado']
+      test: [CMD-SHELL, "pg_isready -U leadnado"]
       interval: 5s
       timeout: 3s
       retries: 20
+
   app:
     build: .
     init: true
+    read_only: true
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: "1.0"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
       interval: 30s
@@ -30,7 +51,9 @@ services:
       retries: 3
     environment:
       DATABASE_URL: postgresql://leadnado:${DB_PASSWORD}@db/leadnado
+      ADMIN_USER: ${ADMIN_USER:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-}
       ENABLE_TEST_ENTITLEMENTS: ${ENABLE_TEST_ENTITLEMENTS:-0}
@@ -41,9 +64,10 @@ services:
       STRIPE_PRICE_AGENCY: ${STRIPE_PRICE_AGENCY:-}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
     ports:
-      - '127.0.0.1:8185:8000'
+      - "127.0.0.1:8185:8000"
     depends_on:
       db:
         condition: service_healthy
+
 volumes:
   data:
