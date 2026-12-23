@@ -4,11 +4,25 @@
 
 # LeadNado
 
+[![Automated checks](https://github.com/cuzzaintit321/leadnado/actions/workflows/ci.yml/badge.svg)](https://github.com/cuzzaintit321/leadnado/actions/workflows/ci.yml)
+
 **Visitor intelligence and consent-based lead generation.**
 
 LeadNado is a self-hosted platform designed to help businesses understand website engagement and turn qualified, permission-based leads into customer relationships.
 
 > Private evaluation only. Customer workspaces, anonymous analytics, consent records, campaign drafts and Stripe test checkout are available. Live delivery and production billing remain disabled.
+
+## Engineering overview
+
+A consent-oriented web analytics and lead workflow prototype: browser events flow through FastAPI into PostgreSQL before being presented in an administrative dashboard. Anonymous analytics and campaign drafts are intentionally distinct from verified contact identity, live delivery and production billing.
+
+**Source map**
+
+- [`app.py`](app.py) — API and workspace logic.
+- [`static`](static) — Browser tracking and interface.
+- [`compose.yaml`](compose.yaml) — Application and PostgreSQL services.
+- [`test_origin.py`](test_origin.py) — Origin validation tests.
+- [`docs`](docs) — Project documentation.
 
 ## Current capabilities
 
